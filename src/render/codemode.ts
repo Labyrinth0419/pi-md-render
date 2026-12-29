@@ -10,7 +10,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, relative as relativePath, resolve as resolvePath } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ToolRendererResolver, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import type { ToolRendererResolver } from "@earendil-works/pi-coding-agent";
 import {
 	type Component,
 	getCapabilities,
@@ -113,14 +113,12 @@ function getCodemodeState(context: unknown): CodemodeRenderState | undefined {
 	return bag[CODEMODE_STATE];
 }
 
-const pendingRefreshes = new Set<NodeJS.Timeout>();
-
-export function clearCodemodeRefreshes(): void {
-	for (const timer of pendingRefreshes) clearTimeout(timer);
-	pendingRefreshes.clear();
-}
-
-function writingHeader(writing: WritingProgress, theme: ThemeLike, invalidate: () => void): Component {
+function writingHeader(
+	writing: WritingProgress,
+	theme: ThemeLike,
+	invalidate: () => void,
+	pendingRefreshes: Set<NodeJS.Timeout>,
+): Component {
 	const chars = Array.from(writing.code).length;
 	const lines = writing.code ? 1 + (writing.code.match(/\n/g)?.length ?? 0) : 0;
 	const title = formatCodemodeHeader("", theme) + fg(theme, "accent", "muted", " · Writing");
@@ -1788,8 +1786,10 @@ class CodemodeCallsComponent implements Component {
  */
 export function createCodemodeToolRendererResolver(
 	getHighlighter: () => Highlighter,
-): ToolRendererResolver {
-	return (toolName: string, next: () => ToolRenderers | undefined): ToolRenderers | undefined => {
+): ToolRendererResolver & { clearRefreshes(): void } {
+	// A replacement runtime may already have scheduled refreshes when the old one shuts down.
+	const pendingRefreshes = new Set<NodeJS.Timeout>();
+	const resolve: ToolRendererResolver = (toolName, next) => {
 		const base = next();
 		if (toolName !== "codemode" || !base) {
 			return base;
@@ -1819,7 +1819,7 @@ export function createCodemodeToolRendererResolver(
 								const updatedAt = previous?.code === source ? previous.updatedAt : Date.now();
 								renderState.writing = { code: source, updatedAt };
 								if (!context.expanded) {
-									const row = writingHeader(renderState.writing, theme as ThemeLike, context.invalidate);
+									const row = writingHeader(renderState.writing, theme as ThemeLike, context.invalidate, pendingRefreshes);
 									container.children.splice(0, container.children.length, row);
 									comp.invalidate();
 									return comp;
@@ -2019,4 +2019,10 @@ export function createCodemodeToolRendererResolver(
 				: undefined,
 		};
 	};
+	return Object.assign(resolve, {
+		clearRefreshes() {
+			for (const timer of pendingRefreshes) clearTimeout(timer);
+			pendingRefreshes.clear();
+		},
+	});
 }

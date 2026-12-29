@@ -4,7 +4,6 @@ import { test } from "node:test";
 import { Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
 import {
 	colorizeCodemodeError,
-	clearCodemodeRefreshes,
 	createCodemodeToolRendererResolver,
 	extractCallsFromCode,
 	extractDiscoveryCallsFromCode,
@@ -125,9 +124,38 @@ test("extractCallsFromCode and parseCallArgsLenient recover toolSummary and full
 	assert.doesNotMatch(rendered, /toolSummary/);
 });
 
+test("stale codemode shutdown leaves replacement refreshes running", (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+	function runtime() {
+		const resolver = createCodemodeToolRendererResolver(() => () => undefined);
+		const renderer = resolver("codemode", () => ({
+			renderCall() {
+				const container = new Container();
+				container.addChild(new Text("codemode", 0, 0));
+				return container;
+			},
+		}))!;
+		const invalidate = t.mock.fn();
+		const row = renderer.renderCall!({ code: "a" }, taggedTheme(), {
+			state: {}, argsComplete: false, isPartial: true, invalidate,
+		});
+		row.render(200);
+		return { row, invalidate, shutdown: resolver.clearRefreshes };
+	}
+	const old = runtime();
+	const replacement = runtime();
+	old.shutdown();
+	t.mock.timers.tick(10_000);
+	assert.equal(old.invalidate.mock.callCount(), 0);
+	assert.equal(replacement.invalidate.mock.callCount(), 1);
+	replacement.row.render(200);
+	t.mock.timers.tick(1000);
+	assert.equal(replacement.invalidate.mock.callCount(), 2);
+	replacement.shutdown();
+});
+
 test("collapsed codemode tracks streaming input, idle time and cleanup", (t) => {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-	t.after(clearCodemodeRefreshes);
 	const theme = { ...taggedTheme(), fg: (_: string, text: string) => text, bold: (text: string) => text };
 	const resolver = createCodemodeToolRendererResolver(() => () => undefined);
 	const renderer = resolver("codemode", () => ({
@@ -168,7 +196,7 @@ test("collapsed codemode tracks streaming input, idle time and cleanup", (t) => 
 		assert.equal(refreshes, 2);
 	}
 	draw("pending");
-	clearCodemodeRefreshes();
+	resolver.clearRefreshes();
 	t.mock.timers.tick(11000);
 	assert.equal(refreshes, 2);
 });

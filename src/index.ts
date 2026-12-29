@@ -19,7 +19,7 @@ import { applyPatch, type PatchHandle } from "./patch.ts";
 import { clearLexCache } from "./render/lexer.ts";
 import { depsDir, mermaidEngine } from "./render/mermaid.ts";
 import { cacheStats, clearBlockCache, RichMarkdown } from "./render/rich-markdown.ts";
-import { clearCodemodeRefreshes, createCodemodeToolRendererResolver } from "./render/codemode.ts";
+import { createCodemodeToolRendererResolver } from "./render/codemode.ts";
 import { createDiffToolRendererResolver } from "./render/diff.ts";
 import { createShellToolRendererResolver } from "./render/shell.ts";
 import { containsRenderArtifacts, sanitizeMessages } from "./sanitize.ts";
@@ -116,7 +116,8 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 	}
 
 	pi.registerToolRenderer?.(createShellToolRendererResolver(currentHighlighter));
-	pi.registerToolRenderer?.(createCodemodeToolRendererResolver(currentHighlighter));
+	const codemode = createCodemodeToolRendererResolver(currentHighlighter);
+	pi.registerToolRenderer?.(codemode);
 	pi.registerToolRenderer?.(createDiffToolRendererResolver());
 
 	function currentStyle(): Style {
@@ -232,7 +233,7 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", (event) => {
-		clearCodemodeRefreshes();
+		codemode.clearRefreshes();
 		const isReload = (event as { reason?: unknown } | undefined)?.reason === "reload";
 		releasePatch?.();
 		releasePatch = undefined;
