@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Container, Spacer, Text, type Component } from "@earendil-works/pi-tui";
 import {
 	colorizeCodemodeError,
+	clearCodemodeRefreshes,
 	createCodemodeToolRendererResolver,
 	extractCallsFromCode,
 	extractDiscoveryCallsFromCode,
@@ -122,6 +123,54 @@ test("extractCallsFromCode and parseCallArgsLenient recover toolSummary and full
 	// Never leak raw JSON `{"command":` or `toolSummary` key into rendered lines
 	assert.doesNotMatch(rendered, /\{"command":/);
 	assert.doesNotMatch(rendered, /toolSummary/);
+});
+
+test("collapsed codemode tracks streaming input, idle time and cleanup", (t) => {
+	t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+	t.after(clearCodemodeRefreshes);
+	const theme = { ...taggedTheme(), fg: (_: string, text: string) => text, bold: (text: string) => text };
+	const resolver = createCodemodeToolRendererResolver(() => () => undefined);
+	const renderer = resolver("codemode", () => ({
+		renderCall({ code }) {
+			const container = new Container();
+			container.addChild(new Text("codemode", 0, 0));
+			container.addChild(new Text(code, 0, 0));
+			return container;
+		},
+	}))!;
+	let refreshes = 0;
+	const context = {
+		state: {}, argsComplete: false, executionStarted: false, isPartial: true,
+		expanded: false, isError: false, invalidate: () => refreshes++,
+	};
+	const draw = (code: string, width = 80) => renderer.renderCall!({ code }, theme, context).render(width).join("\n");
+	assert.match(draw("a"), /Writing · 1 char · 1 line$/);
+	assert.match(draw("abc🔥\nd"), /Writing · 6 chars · 2 lines$/);
+	t.mock.timers.tick(9999);
+	assert.equal(refreshes, 0);
+	assert.doesNotMatch(draw("abc🔥\nd"), /idle/);
+	t.mock.timers.tick(1);
+	assert.equal(refreshes, 1);
+	assert.match(draw("abc🔥\nd"), /10s idle$/);
+	t.mock.timers.tick(1000);
+	assert.equal(refreshes, 2);
+	assert.match(draw("abc🔥\nd", 42), /^.*6c · 11s idle$/);
+	assert.match(draw("abc🔥\ne"), /6 chars · 2 lines$/);
+	context.expanded = true;
+	assert.match(draw("const x = 1;"), /const x/);
+	context.expanded = false;
+	for (const flag of ["argsComplete", "executionStarted", "isError"] as const) {
+		assert.match(draw("tools.read({})"), /Writing/);
+		context[flag] = true;
+		assert.doesNotMatch(draw("tools.read({})"), /Writing/);
+		context[flag] = false;
+		t.mock.timers.tick(11000);
+		assert.equal(refreshes, 2);
+	}
+	draw("pending");
+	clearCodemodeRefreshes();
+	t.mock.timers.tick(11000);
+	assert.equal(refreshes, 2);
 });
 
 test("createCodemodeToolRendererResolver hides JS source and tuiText output while framing single-style nested calls", () => {
