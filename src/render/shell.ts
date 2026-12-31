@@ -18,7 +18,7 @@
  */
 import type { ToolRendererResolver, ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { state } from "../state.ts";
-import type { Highlighter, ThemeLike } from "../style.ts";
+import { guessAppearance, type Highlighter, type ThemeLike } from "../style.ts";
 import { formatShadedDiffLine, safeBgAnsi } from "./diff.ts";
 
 export interface SettableText {
@@ -337,7 +337,7 @@ export function colorizeShellOutput(
 			if (line.startsWith("+")) {
 				out.push(
 					state.diffStyle === "shaded"
-						? formatShadedDiffLine("added", line, theme.appearance, options?.cardBg)
+						? formatShadedDiffLine("added", line, guessAppearance(theme), options?.cardBg)
 						: fg(theme, "toolDiffAdded", "success", line),
 				);
 				continue;
@@ -345,7 +345,7 @@ export function colorizeShellOutput(
 			if (line.startsWith("-")) {
 				out.push(
 					state.diffStyle === "shaded"
-						? formatShadedDiffLine("removed", line, theme.appearance, options?.cardBg)
+						? formatShadedDiffLine("removed", line, guessAppearance(theme), options?.cardBg)
 						: fg(theme, "toolDiffRemoved", "error", line),
 				);
 				continue;
