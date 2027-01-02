@@ -11,6 +11,7 @@ import {
 	formatCodemodeHeader,
 	formatCodemodeOutputPreview,
 	formatSingleNestedCallBody,
+	isRedundantNestedToolSummary,
 	middleTruncatePath,
 	parseCallArgsLenient,
 	parseCodemodeHeaderOptions,
@@ -1071,4 +1072,180 @@ test("codemode expand hint and section labels visually separate from muted toolO
 		/<i><dim>… \(3 earlier calls, <\/dim><\/i><accent>alt\+o<\/accent><i><dim> to expand\)<\/dim><\/i>/,
 	);
 	assert.match(resText, /<dim>Full output: <\/dim>/);
+});
+
+test("isRedundantNestedToolSummary and formatCodemodeCalls hide path-echo summaries while preserving semantic captions", () => {
+	const theme = taggedTheme();
+	const home = homedir();
+	const cwd = `${home}/Documents/Repo/ragnarok`;
+
+	// Redundant path-echo summaries on path-centric tools
+	assert.equal(
+		isRedundantNestedToolSummary(
+			"read",
+			"Read lani-launcher-blood/platform/sys_os.c:1",
+			{ path: "lani-launcher-blood/platform/sys_os.c", offset: 1, limit: 260 },
+			cwd,
+		),
+		true,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary(
+			"read",
+			"Read client-runtime/src/compat/weather_system.cpp",
+			{ path: `${cwd}/worktrees/lani-shield/next-ma/client-runtime/src/compat/weather_system.cpp` },
+			cwd,
+		),
+		true,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary(
+			"read",
+			"Inspect `weather_system.hpp` (lines 1-120)",
+			{ path: `${cwd}/worktrees/lani-shield/next-ma/include/weather_system.hpp` },
+			cwd,
+		),
+		true,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary(
+			"read",
+			"Read ~/Documents/Repo/ragnarok/lani-web/package.json:1-40",
+			{ path: `${cwd}/lani-web/package.json` },
+			cwd,
+		),
+		true,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("edit", "Edit src/index.ts", { path: `${cwd}/src/index.ts` }, cwd),
+		true,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("write", "Write platform/sys_os.c", { path: "lani-launcher-blood/platform/sys_os.c" }, cwd),
+		true,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("ls", "List lani-server/sql-files", { path: `${cwd}/lani-server/sql-files` }, cwd),
+		true,
+	);
+
+	// Semantic summaries on path tools MUST be kept
+	assert.equal(
+		isRedundantNestedToolSummary("read", "Read index.ts imports", { path: "/repo/src/index.ts" }),
+		false,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("read", "Read RainField::sample", { path: "/repo/src/weather_system.cpp" }),
+		false,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("read", "Read weather_system_test.cpp tail", { path: "/repo/tests/weather_system_test.cpp" }),
+		false,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("read", "Read lani-windows-vm skill", { path: "/repo/lani-windows-vm/SKILL.md" }),
+		false,
+	);
+	assert.equal(
+		isRedundantNestedToolSummary("edit", "Add Red test for ServerWeather parsing", { path: "/repo/tests/weather_system_test.cpp" }),
+		false,
+	);
+
+	// Non-path tools (bash) ALWAYS keep their summary
+	assert.equal(
+		isRedundantNestedToolSummary("bash", "Check achievement_tracking.txt", {
+			command: "rg -n foo achievement_tracking.txt",
+		}),
+		false,
+	);
+
+	// Screenshot regression: 4 reads with path-echo toolSummary collapse to 4 tight lines without blank gaps
+	const renderedCompact = formatCodemodeCalls(
+		[
+			{
+				name: "read",
+				args: JSON.stringify({
+					path: "lani-launcher-blood/platform/sys_os.c",
+					offset: 1,
+					limit: 260,
+					toolSummary: "Read lani-launcher-blood/platform/sys_os.c:1",
+				}),
+				status: "ok",
+				durationMs: 4,
+			},
+			{
+				name: "read",
+				args: JSON.stringify({
+					path: "lani-launcher-blood/platform/sys_os.blood",
+					offset: 1,
+					limit: 180,
+					toolSummary: "Read lani-launcher-blood/platform/sys_os.blood:1",
+				}),
+				status: "ok",
+				durationMs: 2,
+			},
+			{
+				name: "read",
+				args: JSON.stringify({
+					path: "lani-launcher-blood/patch/orchestrator.blood",
+					offset: 1,
+					limit: 180,
+					toolSummary: "Read lani-launcher-blood/patch/orchestrator.blood:1",
+				}),
+				status: "ok",
+				durationMs: 3,
+			},
+			{
+				name: "read",
+				args: JSON.stringify({
+					path: "lani-launcher-blood/main.blood",
+					offset: 1,
+					limit: 220,
+					toolSummary: "Read lani-launcher-blood/main.blood:1",
+				}),
+				status: "ok",
+				durationMs: 2,
+			},
+		],
+		false,
+		theme,
+		undefined,
+		{ cwd },
+	);
+	assert.doesNotMatch(renderedCompact, /<i>/);
+	assert.equal(renderedCompact.split("\n").length, 4);
+
+	// Mixed batch keeps only semantic summary and suppresses path-echo summary
+	const renderedMixed = formatCodemodeCalls(
+		[
+			{
+				name: "read",
+				args: JSON.stringify({
+					path: "src/a.ts",
+					offset: 1,
+					limit: 50,
+					toolSummary: "Read src/a.ts:1",
+				}),
+				status: "ok",
+				durationMs: 2,
+			},
+			{
+				name: "read",
+				args: JSON.stringify({
+					path: "src/b.ts",
+					offset: 10,
+					limit: 40,
+					toolSummary: "Read token refresh guard",
+				}),
+				status: "ok",
+				durationMs: 3,
+			},
+		],
+		false,
+		theme,
+		undefined,
+		{ cwd },
+	);
+	assert.doesNotMatch(renderedMixed, /Read src\/a\.ts:1/);
+	assert.match(renderedMixed, /<i><thinkingText>Read token refresh guard<\/thinkingText><\/i>/);
 });

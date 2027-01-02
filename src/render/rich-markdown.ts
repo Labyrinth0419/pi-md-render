@@ -59,12 +59,17 @@ export function clearBlockCache(): void {
 	cacheStats.misses = 0;
 }
 
-export interface RichMarkdownOptions {
+export interface RenderOptions {
 	style: Style;
-	/** Optional lazy style accessor so components built before `session_start` pick up the live theme on first render. */
-	getStyle?: () => Style;
 	math: MathRenderer;
 	streaming: boolean;
+}
+
+export interface RichMarkdownOptions extends Omit<RenderOptions, "style"> {
+	/** A Style, or a function returning the current one on every render (follows theme switches). */
+	style: Style | (() => Style);
+	/** Optional lazy style accessor so components built before `session_start` pick up the live theme on first render. */
+	getStyle?: () => Style;
 	paddingX: number;
 	transform?: MarkdownTransform;
 	copyCode?: (code: string) => Promise<void>;
@@ -75,7 +80,7 @@ export interface RichMarkdownOptions {
 }
 
 /** Render markdown to terminal lines of at most `width` columns (no padding). */
-export function renderMarkdown(markdown: string, width: number, options: Omit<RichMarkdownOptions, "paddingX" | "transform">, actions?: CodeAction[]): string[] {
+export function renderMarkdown(markdown: string, width: number, options: RenderOptions, actions?: CodeAction[]): string[] {
 	const { style, math, streaming } = options;
 	const tokens = lex(markdown, streaming);
 	const ctx: RenderContext = { style, math, width, streaming, listDepth: 0 };
@@ -135,7 +140,9 @@ export class RichMarkdown implements Component {
 	) {}
 
 	private resolveStyle(): Style {
-		return this.options.getStyle ? this.options.getStyle() : this.options.style;
+		if (this.options.getStyle) return this.options.getStyle();
+		const { style } = this.options;
+		return typeof style === "function" ? style() : style;
 	}
 
 	private resolveCopyCode(): ((code: string) => Promise<void>) | undefined {
@@ -159,7 +166,7 @@ export class RichMarkdown implements Component {
 		const prefix = " ".repeat(padding);
 		const actions: CodeAction[] = [];
 		const lines = markdown.trim()
-			? renderMarkdown(markdown, contentWidth, { ...this.options, style, copyCode }, copyCode ? actions : undefined).map((line) => (line ? prefix + line : line))
+			? renderMarkdown(markdown, contentWidth, { style, math: this.options.math, streaming: this.options.streaming }, copyCode ? actions : undefined).map((line) => (line ? prefix + line : line))
 			: [];
 		this.actions = actions.map((action) => ({ ...action, x: action.x + padding }));
 		this.pressed = undefined;

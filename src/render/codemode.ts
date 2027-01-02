@@ -1312,6 +1312,78 @@ export function formatSingleNestedCallBody(
 	return formatGenericCallBody(displayName, args, rawArgsFallback, expanded, theme, cwd);
 }
 
+const REDUNDANT_SUMMARY_VERBS: Record<string, RegExp> = {
+	read: /^(?:read|view|open|inspect|check|load|show|cat|get)\s+(?:(?:the\s+)?file\s+)?/i,
+	edit: /^(?:edit|update|modify|patch)\s+(?:(?:the\s+)?file\s+)?/i,
+	write: /^(?:write|create|save|overwrite)\s+(?:(?:the\s+)?file\s+)?/i,
+	ls: /^(?:ls|list)\s+(?:(?:files\s+in|directory|dir)\s+)?/i,
+};
+
+function normalizePathForSummaryMatch(rawPath: string): string {
+	return expandHome(rawPath.trim()).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+/**
+ * Detect nested path-tool `toolSummary` captions that merely repeat the file path
+ * (and optional line number/range) already shown on the call row itself
+ * (e.g. `Read lani-launcher-blood/platform/sys_os.c:1` above `✓ read ...:1-260`).
+ */
+export function isRedundantNestedToolSummary(
+	rawName: string,
+	summary: string,
+	args: Record<string, unknown>,
+	cwd?: string,
+): boolean {
+	const cleanName = rawName.startsWith("tools.") ? rawName.slice("tools.".length) : rawName;
+	const lowerName = cleanName.toLowerCase();
+	const verbRe = REDUNDANT_SUMMARY_VERBS[lowerName];
+	if (!verbRe) return false;
+
+	const rawPath = pickStr(args, lowerName === "ls" ? ["path", "directory"] : ["path", "file_path"]);
+	if (!rawPath) return false;
+
+	const trimmedSummary = summary.trim().replace(/\.$/, "");
+	const withoutVerb = trimmedSummary.replace(verbRe, "");
+	if (withoutVerb === trimmedSummary) return false;
+
+	const withoutRange = withoutVerb
+		.replace(
+			/(?:(?::\d+(?:-\d+)?)|(?:\s*,?\s*\(?lines?\s+\d+(?:\s*[-\u2013]\s*\d+)?\)?)|(?:\s+around\s+line\s+\d+)|(?:\s+L\d+(?:-L?\d+)?))$/i,
+			"",
+		)
+		.trim();
+	const unwrapped = withoutRange.replace(/^[`"'](.+)[`"']$/, "$1").replace(/:\d+(?:-\d+)?$/, "").trim();
+	if (!unwrapped) return false;
+
+	const normTarget = normalizePathForSummaryMatch(unwrapped);
+	if (!normTarget || normTarget === ".") return false;
+
+	const candidates = new Set<string>([normalizePathForSummaryMatch(rawPath)]);
+	if (cwd) {
+		const expandedCwd = expandHome(cwd);
+		const resolved = isAbsolute(expandHome(rawPath))
+			? normalizePathForSummaryMatch(rawPath)
+			: normalizePathForSummaryMatch(resolvePath(expandedCwd, rawPath));
+		candidates.add(resolved);
+		const rel = relativePath(expandedCwd, resolved).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+		if (rel && !rel.startsWith("..")) {
+			candidates.add(rel);
+		}
+	}
+
+	for (const candidate of candidates) {
+		if (!candidate) continue;
+		if (
+			candidate === normTarget ||
+			candidate.endsWith(`/${normTarget}`) ||
+			normTarget.endsWith(`/${candidate}`)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Format all nested `details.calls` inside the `codemode` card so each call
  * renders like an individual Pi tool call with optional Codex-style `toolSummary`.
@@ -1340,7 +1412,11 @@ export function formatCodemodeCalls(
 	let hasMultiLineItem = false;
 
 	const renderedItems = shown.map(({ call, mergedArgs }) => {
-		const summary = extractToolSummaryArg(mergedArgs);
+		const rawSummary = extractToolSummaryArg(mergedArgs);
+		const summary =
+			rawSummary && !isRedundantNestedToolSummary(call.name, rawSummary, mergedArgs, options?.cwd)
+				? rawSummary
+				: undefined;
 		const duration = formatDurationMs(call.durationMs);
 		const costStr = call.cost ? formatCost(call.cost) : "";
 		const metaParts: string[] = [];

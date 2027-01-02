@@ -11,9 +11,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, copyToClipboard, getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { textFontStatus } from "./math/cjk-font.ts";
+import { forgetFormulaSources, installCopyHook, type SelectionHost } from "./math/copy.ts";
 import { createMathRenderer, mathStats, clearFormulaCache, consumeDeferredMathFormulas } from "./math/formula.ts";
 import { type AltScreenTarget, deleteImages, forgetImages, imageMode, installFrameHook, installOrcaAltScreenPatch } from "./math/kitty.ts";
-import { loadMathJax, mathjaxBundled, mathjaxError, mathjaxReady } from "./math/mathjax.ts";
+import { loadMathJax, mathjaxBundled, mathjaxError, mathjaxReady, texPackagesStatus } from "./math/mathjax.ts";
 import { detectTexBackend } from "./math/tex-backend.ts";
 import { applyPatch, type PatchHandle } from "./patch.ts";
 import { clearLexCache } from "./render/lexer.ts";
@@ -24,7 +25,7 @@ import { createDiffToolRendererResolver } from "./render/diff.ts";
 import { createShellToolRendererResolver } from "./render/shell.ts";
 import { containsRenderArtifacts, sanitizeMessages } from "./sanitize.ts";
 import { bumpVersion, type MathMode, normalizeDiffStyle, saveDiffStyle, setRenderRequester, state } from "./state.ts";
-import { createStyle, plainStyle, type Style } from "./style.ts";
+import { createStyle, plainStyle, type Style, styleKey } from "./style.ts";
 
 /**
  * Forget everything rendered: the next frames re-rasterize and re-send what is
@@ -35,6 +36,7 @@ function dropCaches(freeTerminalImages: boolean): void {
 	clearBlockCache();
 	clearLexCache();
 	clearFormulaCache();
+	forgetFormulaSources();
 	if (freeTerminalImages) deleteImages();
 	else forgetImages();
 }
@@ -56,6 +58,7 @@ function statusText(patchError?: string): string {
 	return [
 		`rich markdown: ${richStatus}   math: ${state.math}   line numbers: ${state.lineNumbers ? "on" : "off"}   mermaid: ${state.mermaid ? "on" : "off"}   shell: ${state.shell ? "on" : "off"}   diff: ${state.diffStyle}`,
 		`math engine: ${mathjaxReady() ? `MathJax${mathjaxBundled() ? " (bundled)" : ""} + resvg` : mathjaxError() ? `unavailable (${mathjaxError()})` : "loading…"}`,
+		`TeX packages: ${texPackagesStatus()}`,
 		`TeX fallback: ${tex ? tex.name : "none"}   images: ${imageStatus()}`,
 		`text fonts: ${textFontStatus()}`,
 		`mermaid renderer: ${mermaidStatus()}`,
@@ -98,12 +101,13 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 	let ui: ExtensionContext["ui"] | undefined;
 	let tui: { mode?: string; requestRender?: () => void; invalidate?: () => void; terminal?: { write(data: string): void } } | undefined;
 	let uninstallFrameHook: (() => void) | undefined;
+	let uninstallCopyHook: (() => void) | undefined;
 	let uninstallOrcaAltScreenPatch: (() => void) | undefined;
 	let releasePatch: (() => void) | undefined;
 	let releaseRequester: (() => void) | undefined;
 	let patchError: string | undefined;
-	let lastStyle: Style = plainStyle();
-	const math = createMathRenderer(() => lastStyle.mathColor);
+	let styleCache: { colors: unknown; diffStyle: typeof state.diffStyle; key: string; style: Style } | undefined;
+	const math = createMathRenderer(() => currentStyle().mathColor);
 
 	function currentHighlighter(): Style["highlight"] {
 		try {
@@ -120,14 +124,38 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 	pi.registerToolRenderer?.(codemode);
 	pi.registerToolRenderer?.(createDiffToolRendererResolver());
 
+	/**
+	 * The Style for pi's current theme. Components ask for it on every render, so
+	 * a theme switch (including pi's `system` theme following the terminal from
+	 * light to dark) also recolors messages already on screen.
+	 */
 	function currentStyle(): Style {
 		const theme = ui?.theme;
 		if (!theme) return plainStyle();
-		return createStyle(theme, currentHighlighter());
+		// pi 0.99+ hands out a new `colors` object whenever the theme or the terminal's colors change.
+		let colors: unknown;
+		try {
+			colors = theme.colors;
+		} catch {
+			colors = undefined;
+		}
+		if (styleCache && styleCache.diffStyle === state.diffStyle && colors !== undefined && colors === styleCache.colors) {
+			return styleCache.style;
+		}
+		const key = styleKey(theme);
+		if (styleCache?.key === key) {
+			styleCache.colors = colors;
+			styleCache.diffStyle = state.diffStyle;
+			return styleCache.style;
+		}
+		const style = createStyle(theme, currentHighlighter(), key);
+		styleCache = { colors, diffStyle: state.diffStyle, key, style };
+		return style;
 	}
 
 	/** Re-render every message (after a mode switch, theme change or clear-cache). */
 	function refreshAll(): void {
+		styleCache = undefined;
 		bumpVersion();
 		try {
 			tui?.invalidate?.();
@@ -150,10 +178,8 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 	function installMarkdownPatch(): PatchHandle {
 		releasePatch?.();
 		const handle: PatchHandle = applyPatch((text, paddingX, streaming, transform) => {
-			if (ui) lastStyle = currentStyle();
 			return new RichMarkdown(text, {
-				style: lastStyle,
-				getStyle: () => lastStyle,
+				style: currentStyle,
 				math,
 				streaming,
 				paddingX,
@@ -191,6 +217,9 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 		// Send formula images along with the frames that display them (and again after a full clear).
 		uninstallFrameHook?.();
 		uninstallFrameHook = tui?.terminal && typeof tui.terminal.write === "function" ? installFrameHook(tui.terminal) : undefined;
+		// Fullscreen selections copy formulas as their Markdown instead of placeholder characters.
+		uninstallCopyHook?.();
+		uninstallCopyHook = installCopyHook(tui as SelectionHost | undefined);
 		uninstallOrcaAltScreenPatch?.();
 		const uninstallDefaultAltScreen = installOrcaAltScreenPatch();
 		const liveProto = tui?.mode === "fullscreen" ? (Object.getPrototypeOf(tui) as AltScreenTarget | null) : null;
@@ -209,7 +238,7 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 			return;
 		}
 		ui = ctx.ui;
-		lastStyle = currentStyle();
+		styleCache = undefined;
 		captureTui(ctx);
 		const alreadyPatched = Boolean(releasePatch && activePatch?.installed && activePatch.isActive());
 		const handle = alreadyPatched ? activePatch! : installMarkdownPatch();
@@ -240,6 +269,8 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 		activePatch = undefined;
 		uninstallFrameHook?.();
 		uninstallFrameHook = undefined;
+		uninstallCopyHook?.();
+		uninstallCopyHook = undefined;
 		uninstallOrcaAltScreenPatch?.();
 		uninstallOrcaAltScreenPatch = undefined;
 		if (!isReload) {
@@ -249,6 +280,7 @@ export default function piBetterRender(pi: ExtensionAPI): void {
 		releaseRequester = undefined;
 		tui = undefined;
 		ui = undefined;
+		styleCache = undefined;
 	});
 
 	// Safety net: the model must only ever see the original Markdown/LaTeX.
